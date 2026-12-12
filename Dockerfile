@@ -54,6 +54,12 @@ COPY --from=build-node /app/build ./wwwroot
 ARG APP_UID=1000
 RUN mkdir -p /app/Config && chown -R $APP_UID:0 /app/Config && chmod -R g+w /app/Config
 
+# Patch OS packages. The final stage is Ubuntu 24.04 (noble), so this uses apt.
+# Runs as root, before the switch to the non-privileged user below.
+RUN apt-get update \
+    && apt-get dist-upgrade -y \
+    && rm -rf /var/lib/apt/lists/*
+
 # Set non-privileged user
 USER $APP_UID
 
