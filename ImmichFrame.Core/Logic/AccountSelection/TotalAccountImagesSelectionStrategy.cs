@@ -1,4 +1,5 @@
 using ImmichFrame.Core.Api;
+using ImmichFrame.Core.Exceptions;
 using ImmichFrame.Core.Helpers;
 using ImmichFrame.Core.Interfaces;
 using Microsoft.Extensions.Logging;
@@ -97,6 +98,50 @@ public class TotalAccountImagesSelectionStrategy(
         return assets;
     }
 
-    public T ForAsset<T>(Guid assetId, Func<IAccountImmichFrameLogic, T> f)
-        => _tracker.ForAsset(assetId, f);
+    public async Task<T> ForAsset<T>(Guid assetId, Func<IAccountImmichFrameLogic, Task<T>> f)
+    {
+        try
+        {
+            return await _tracker.ForAsset(assetId, f);
+        }
+        catch (AssetNotFoundException)
+        {
+            // The filters only know assets handed out since startup, so a client still
+            // showing a pre-restart queue misses here. Ask each account directly before
+            // giving up; a hit is recorded so later requests take the fast path.
+        }
+
+        foreach (var account in _accounts)
+        {
+            try
+            {
+                await account.GetAssetInfoById(assetId);
+            }
+            catch (AssetNotFoundException)
+            {
+                continue;
+            }
+            catch (ApiException ex) when (ex.StatusCode == 404)
+            {
+                // Immich answered "no such asset"; try the next account.
+                continue;
+            }
+
+            try
+            {
+                await _tracker.RecordAssetLocation(account, assetId);
+            }
+            catch (Exception e)
+            {
+                // Recording is an optimisation for later requests; a failure here (e.g.
+                // a transient Immich statistics error while sizing the filter) must not
+                // fail the request we can already serve.
+                _logger.LogWarning(e, "Failed to record asset {assetId} location for {account}", assetId, account);
+            }
+            return await f(account);
+        }
+
+        _logger.LogWarning("Failed to locate account for asset {assetId}", assetId);
+        throw new AssetNotFoundException($"Asset {assetId} was not found on any account.");
+    }
 }

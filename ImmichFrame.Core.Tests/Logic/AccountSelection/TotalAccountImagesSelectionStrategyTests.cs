@@ -1,6 +1,7 @@
 using Moq;
 using NUnit.Framework;
 using ImmichFrame.Core.Api;
+using ImmichFrame.Core.Exceptions;
 using ImmichFrame.Core.Interfaces;
 using ImmichFrame.Core.Logic.AccountSelection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -110,6 +111,66 @@ namespace ImmichFrame.Core.Tests.Logic.AccountSelection
             Assert.That(result, Is.Not.Null);
             Assert.That(result!.Value.Item2.Id, Is.EqualTo(asset.Id));
             _mockTracker.Verify(t => t.RecordAssetLocation(account.Object, asset.Id), Times.Once);
+        }
+
+        // The fallback path uses the real tracker: a client queue from before a server
+        // restart asks for assets the in-memory filters never saw.
+        private static TotalAccountImagesSelectionStrategy CreateStrategyWithRealTracker(
+            params IAccountImmichFrameLogic[] accounts)
+            => new(NullLogger<TotalAccountImagesSelectionStrategy>.Instance,
+                new BloomFilterAssetAccountTracker(NullLogger<BloomFilterAssetAccountTracker>.Instance),
+                accounts.ToList());
+
+        private static ApiException ApiError(int status) =>
+            new($"Unexpected status code ({status}).", status, null, new Dictionary<string, IEnumerable<string>>(), null);
+
+        [Test]
+        public async Task ForAsset_AssetUnknownToFilter_FallsBackToAccountLookup()
+        {
+            // Prime the tracker with a different asset so the filter exists but does not
+            // know the requested one (the pre-restart-queue scenario).
+            var primed = CreateAsset();
+            var account = CreateAccount(10, new[] { primed });
+            var asset = CreateAsset();
+            account.Setup(a => a.GetAssetInfoById(asset.Id)).ReturnsAsync(asset);
+            var strategy = CreateStrategyWithRealTracker(account.Object);
+            await strategy.GetAssets();
+
+            var result = await strategy.ForAsset(asset.Id, a => Task.FromResult(a));
+
+            Assert.That(result, Is.SameAs(account.Object));
+            account.Verify(a => a.GetAssetInfoById(asset.Id), Times.Once);
+        }
+
+        [Test]
+        public async Task ForAsset_AssetOnSecondAccount_FindsIt()
+        {
+            var asset = CreateAsset();
+            var first = CreateAccount(10, Enumerable.Empty<AssetResponseDto>());
+            first.Setup(a => a.GetAssetInfoById(asset.Id)).ThrowsAsync(ApiError(404));
+            var second = CreateAccount(10, new[] { asset });
+            second.Setup(a => a.GetAssetInfoById(asset.Id)).ReturnsAsync(asset);
+            var strategy = CreateStrategyWithRealTracker(first.Object, second.Object);
+            await strategy.GetAssets();
+
+            var result = await strategy.ForAsset(asset.Id, a => Task.FromResult(a));
+
+            Assert.That(result, Is.SameAs(second.Object));
+        }
+
+        [Test]
+        public async Task ForAsset_AssetOnNoAccount_ThrowsAssetNotFound()
+        {
+            var first = CreateAccount(10, Enumerable.Empty<AssetResponseDto>());
+            first.Setup(a => a.GetAssetInfoById(It.IsAny<Guid>())).ThrowsAsync(ApiError(404));
+            var second = CreateAccount(10, Enumerable.Empty<AssetResponseDto>());
+            second.Setup(a => a.GetAssetInfoById(It.IsAny<Guid>())).ThrowsAsync(ApiError(404));
+            var strategy = CreateStrategyWithRealTracker(first.Object, second.Object);
+            await strategy.GetAssets();
+
+            var ex = Assert.ThrowsAsync<AssetNotFoundException>(
+                () => strategy.ForAsset(Guid.NewGuid(), a => Task.FromResult(a)));
+            Assert.That(ex!.Message, Does.Contain("any account"));
         }
     }
 }
