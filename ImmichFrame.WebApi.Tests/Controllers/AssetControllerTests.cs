@@ -162,6 +162,91 @@ namespace ImmichFrame.WebApi.Tests.Controllers
                 ItExpr.IsAny<CancellationToken>());
         }
 
+        [Test]
+        public async Task GetAsset_AssetUnknownToFilter_FallsBackToAccountAndServes()
+        {
+            // Reproduces the production failure: the in-memory filters are empty (e.g. after
+            // a server restart while the client still holds a pre-restart queue), so the
+            // asset must be located by asking the account directly.
+            var assetId = Guid.NewGuid();
+
+            var assetJson = JsonSerializer.Serialize(BuildAssetResponse(assetId));
+            _mockHttpMessageHandler.Protected()
+                .Setup<Task<HttpResponseMessage>>(
+                    "SendAsync",
+                    ItExpr.Is<HttpRequestMessage>(req => req.RequestUri!.AbsolutePath.Contains($"/assets/{assetId}")),
+                    ItExpr.IsAny<CancellationToken>()
+                )
+                .ReturnsAsync(() => new HttpResponseMessage
+                {
+                    StatusCode = HttpStatusCode.OK,
+                    Content = new StringContent(assetJson, System.Text.Encoding.UTF8, "application/json")
+                });
+
+            // Recording the located asset asks Immich for the account's asset count.
+            var statsJson = JsonSerializer.Serialize(new SearchStatisticsResponseDto { Total = 1 });
+            _mockHttpMessageHandler.Protected()
+                .Setup<Task<HttpResponseMessage>>(
+                    "SendAsync",
+                    ItExpr.Is<HttpRequestMessage>(req => req.RequestUri!.ToString().Contains("/search/statistics")),
+                    ItExpr.IsAny<CancellationToken>()
+                )
+                .ReturnsAsync(() => new HttpResponseMessage
+                {
+                    StatusCode = HttpStatusCode.OK,
+                    Content = new StringContent(statsJson)
+                });
+
+            var mockImageData = new byte[] { 0xFF, 0xD8, 0xFF, 0xE0 }; // Minimal JPEG
+            var mockImageContent = new ByteArrayContent(mockImageData);
+            mockImageContent.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("image/jpeg");
+            _mockHttpMessageHandler.Protected()
+                .Setup<Task<HttpResponseMessage>>(
+                    "SendAsync",
+                    ItExpr.Is<HttpRequestMessage>(req => req.RequestUri!.ToString().Contains("/thumbnail")),
+                    ItExpr.IsAny<CancellationToken>()
+                )
+                .ReturnsAsync(() => new HttpResponseMessage
+                {
+                    StatusCode = HttpStatusCode.OK,
+                    Content = mockImageContent
+                });
+
+            var client = _factory.CreateClient();
+
+            var response = await client.GetAsync($"/api/Asset/{assetId}/Asset");
+
+            response.EnsureSuccessStatusCode();
+            Assert.That(response.Content.Headers.ContentType?.MediaType, Is.EqualTo("image/jpeg"));
+        }
+
+        [Test]
+        public async Task GetAsset_AssetOnNoAccount_Returns404()
+        {
+            // Unknown everywhere: Immich answers 404 for the asset info. The endpoint only
+            // produces image/video types, so the response must be a bodiless 404 (a 406
+            // here would mean the error body could not be formatted).
+            var assetId = Guid.NewGuid();
+
+            _mockHttpMessageHandler.Protected()
+                .Setup<Task<HttpResponseMessage>>(
+                    "SendAsync",
+                    ItExpr.Is<HttpRequestMessage>(req => req.RequestUri!.AbsolutePath.Contains($"/assets/{assetId}")),
+                    ItExpr.IsAny<CancellationToken>()
+                )
+                .ReturnsAsync(() => new HttpResponseMessage
+                {
+                    StatusCode = HttpStatusCode.NotFound,
+                    Content = new StringContent("{\"message\":\"Asset not found\"}", System.Text.Encoding.UTF8, "application/json")
+                });
+
+            var client = _factory.CreateClient();
+
+            var response = await client.GetAsync($"/api/Asset/{assetId}/Asset");
+
+            Assert.That(response.StatusCode, Is.EqualTo(HttpStatusCode.NotFound));
+        }
+
         // Builds a valid AssetResponseDto from the generated client types. Only the
         // fields required by the schema are set; pass type/duration to reuse this for
         // video assets. Changes to the OpenAPI schema surface here as compile errors.

@@ -34,19 +34,19 @@ public class MultiImmichFrameLogicDelegate : IImmichFrameLogic, IDisposable
         => (await _accountSelectionStrategy.GetAssets()).Shuffle().Select(it => it.ToAsset());
 
 
-    public Task<AssetResponseDto> GetAssetInfoById(Guid assetId)
-        => _accountSelectionStrategy.ForAsset(assetId, async logic => (await logic.GetAssetInfoById(assetId)).WithAccount(logic));
+    public async Task<AssetResponseDto> GetAssetInfoById(Guid assetId)
+        => await _accountSelectionStrategy.ForAsset(assetId, async logic => (await logic.GetAssetInfoById(assetId)).WithAccount(logic));
 
-    public Task<IEnumerable<AssetFaceResponseDto>> GetAssetFacesById(Guid assetId)
-        => _accountSelectionStrategy.ForAsset(assetId, async logic => await logic.GetAssetFacesById(assetId));
-
-
-    public Task<IEnumerable<AlbumResponseDto>> GetAlbumInfoById(Guid assetId)
-        => _accountSelectionStrategy.ForAsset(assetId, logic => logic.GetAlbumInfoById(assetId));
+    public async Task<IEnumerable<AssetFaceResponseDto>> GetAssetFacesById(Guid assetId)
+        => await _accountSelectionStrategy.ForAsset(assetId, async logic => await logic.GetAssetFacesById(assetId));
 
 
-    public Task<AssetResponse> GetAsset(Guid assetId, AssetTypeEnum? assetType = null, string? rangeHeader = null)
-        => _accountSelectionStrategy.ForAsset(assetId, logic => logic.GetAsset(assetId, assetType, rangeHeader));
+    public async Task<IEnumerable<AlbumResponseDto>> GetAlbumInfoById(Guid assetId)
+        => await _accountSelectionStrategy.ForAsset(assetId, async logic => await logic.GetAlbumInfoById(assetId));
+
+
+    public async Task<AssetResponse> GetAsset(Guid assetId, AssetTypeEnum? assetType = null, string? rangeHeader = null)
+        => await _accountSelectionStrategy.ForAsset(assetId, async logic => await logic.GetAsset(assetId, assetType, rangeHeader));
 
     public async Task<long> GetTotalAssets()
     {

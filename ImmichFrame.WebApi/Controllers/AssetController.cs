@@ -82,6 +82,7 @@ namespace ImmichFrame.WebApi.Controllers
         [Produces("image/jpeg", "image/webp", "video/mp4", "video/quicktime")]
         [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status200OK)]
         [ProducesResponseType(typeof(FileStreamResult), StatusCodes.Status206PartialContent)]
+        [ProducesResponseType(StatusCodes.Status404NotFound)]
         [ProducesResponseType(StatusCodes.Status416RangeNotSatisfiable)]
         public async Task<IActionResult> GetAsset(Guid id, string clientIdentifier = "", AssetTypeEnum? assetType = null)
         {
@@ -98,6 +99,15 @@ namespace ImmichFrame.WebApi.Controllers
             catch (ApiException ex) when (ex.StatusCode == 416)
             {
                 return StatusCode(StatusCodes.Status416RangeNotSatisfiable);
+            }
+            catch (AssetNotFoundException)
+            {
+                // No account knows this asset (e.g. a client queue from before a server
+                // restart). Answer 404 so the client skips it instead of showing an error.
+                // StatusCode() rather than NotFound(message): this endpoint only produces
+                // image/video content types, so an error body cannot be formatted (406).
+                _logger.LogInformation("Asset '{id}' was not found on any account, returning 404", id);
+                return StatusCode(StatusCodes.Status404NotFound);
             }
 
             if (string.IsNullOrEmpty(rangeHeader))
